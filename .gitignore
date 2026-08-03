@@ -13,3 +13,6 @@ dist/
 .DS_Store
 .vscode/
 .idea/
+
+# Working notes, not part of the project
+.scratch/
