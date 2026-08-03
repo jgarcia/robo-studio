@@ -129,10 +129,22 @@
   border-radius: 4px;
 }
 
+.viewport-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.viewport-actions .count {
+  margin-left: 2px;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
 .viewport-controls button {
-  justify-self: start;
-  align-self: center;
-  margin-top: 6px;
   padding: 5px 14px;
   font: inherit;
   font-size: 13px;
@@ -142,7 +154,11 @@
   border-radius: 6px;
   cursor: pointer;
 }
-.viewport-controls button:hover {
+.viewport-controls button:hover:not(:disabled) {
   background: var(--accent-border);
   color: var(--bg);
+}
+.viewport-controls button:disabled {
+  opacity: 0.45;
+  cursor: default;
 }

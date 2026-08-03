@@ -3,6 +3,7 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { buildXArm6, JOINTS, type XArm6 } from './xarm6'
+import { buildCell, ROBOT_BASE, TABLE, type Cell } from './cell'
 import './Viewport.css'
 
 const HOME = JOINTS.map((j) => j.home)
@@ -16,8 +17,12 @@ const cssColor = (name: string, fallback: string) =>
 type Scene = {
   dispose: () => void
   robot: XArm6
+  cell: Cell
   retheme: () => void
 }
+
+/** Centre of interest: the working span between the belt and the arm. */
+const LOOK_AT = new THREE.Vector3(-0.05, TABLE.height + 0.18, -0.06)
 
 function createScene(canvas: HTMLCanvasElement, mount: HTMLElement): Scene {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
@@ -37,14 +42,14 @@ function createScene(canvas: HTMLCanvasElement, mount: HTMLElement): Scene {
   scene.environmentIntensity = 0.55
 
   const camera = new THREE.PerspectiveCamera(38, 1, 0.05, 100)
-  camera.position.set(-1.35, 0.95, 1.15)
+  camera.position.set(-0.8, 1.86, 2.0)
 
   const controls = new OrbitControls(camera, canvas)
-  controls.target.set(0, 0.45, 0)
+  controls.target.copy(LOOK_AT)
   controls.enableDamping = true
   controls.dampingFactor = 0.06
   controls.minDistance = 0.7
-  controls.maxDistance = 4
+  controls.maxDistance = 5
   // Stop short of horizontal so the arm never floats above an empty horizon.
   controls.maxPolarAngle = Math.PI / 2 - 0.04
   controls.update()
@@ -57,9 +62,9 @@ function createScene(canvas: HTMLCanvasElement, mount: HTMLElement): Scene {
   key.shadow.bias = -0.0012
   const cam = key.shadow.camera
   cam.near = 0.5
-  cam.far = 12
-  cam.left = cam.bottom = -2
-  cam.right = cam.top = 2
+  cam.far = 14
+  cam.left = cam.bottom = -2.2
+  cam.right = cam.top = 2.2
   cam.updateProjectionMatrix()
   scene.add(key)
 
@@ -79,7 +84,11 @@ function createScene(canvas: HTMLCanvasElement, mount: HTMLElement): Scene {
   grid.material.opacity = 0.5
   scene.add(grid)
 
+  const cell = buildCell()
+  scene.add(cell.group)
+
   const robot = buildXArm6()
+  robot.root.position.set(...ROBOT_BASE)
   scene.add(robot.root)
 
   const retheme = () => {
@@ -112,9 +121,14 @@ function createScene(canvas: HTMLCanvasElement, mount: HTMLElement): Scene {
   io.observe(mount)
 
   let frame = 0
+  const clock = new THREE.Clock()
   const tick = () => {
     frame = requestAnimationFrame(tick)
+    const dt = clock.getDelta()
     if (!visible || document.hidden) return
+    // Clamp: a backgrounded tab resumes with a huge delta that would teleport
+    // every box down the belt at once.
+    cell.update(Math.min(dt, 0.1))
     controls.update()
     renderer.render(scene, camera)
   }
@@ -122,6 +136,7 @@ function createScene(canvas: HTMLCanvasElement, mount: HTMLElement): Scene {
 
   return {
     robot,
+    cell,
     retheme,
     dispose: () => {
       cancelAnimationFrame(frame)
@@ -129,6 +144,7 @@ function createScene(canvas: HTMLCanvasElement, mount: HTMLElement): Scene {
       io.disconnect()
       controls.dispose()
       robot.dispose()
+      cell.dispose()
       grid.geometry.dispose()
       grid.material.dispose()
       floor.geometry.dispose()
@@ -148,6 +164,7 @@ export default function Viewport() {
   const [angles, setAngles] = useState<number[]>(HOME)
   const [grip, setGrip] = useState(0.5)
   const [tcp, setTcp] = useState<[number, number, number]>([0, 0, 0])
+  const [boxCount, setBoxCount] = useState(0)
 
   useEffect(() => {
     const scene = createScene(canvasRef.current!, mountRef.current!)
@@ -171,8 +188,13 @@ export default function Viewport() {
     scene.robot.setGripper(grip)
     scene.robot.root.updateMatrixWorld(true)
     const p = scene.robot.tcp.getWorldPosition(new THREE.Vector3())
-    // World is Y-up; report in the robot's own Z-up base frame, millimetres.
-    setTcp([p.x * 1000, -p.z * 1000, p.y * 1000])
+    // World is Y-up and the base is up on the bench; report in the robot's own
+    // Z-up base frame, millimetres.
+    setTcp([
+      (p.x - ROBOT_BASE[0]) * 1000,
+      -(p.z - ROBOT_BASE[2]) * 1000,
+      (p.y - ROBOT_BASE[1]) * 1000,
+    ])
   }, [angles, grip])
 
   const setJoint = useCallback((i: number, value: number) => {
@@ -182,6 +204,20 @@ export default function Viewport() {
   const home = useCallback(() => {
     setAngles(HOME)
     setGrip(0.5)
+  }, [])
+
+  const addBox = useCallback(() => {
+    const cell = sceneRef.current?.cell
+    if (!cell) return
+    cell.addBox()
+    setBoxCount(cell.boxes.length)
+  }, [])
+
+  const clearBoxes = useCallback(() => {
+    const cell = sceneRef.current?.cell
+    if (!cell) return
+    cell.clearBoxes()
+    setBoxCount(0)
   }, [])
 
   return (
@@ -229,9 +265,20 @@ export default function Viewport() {
           />
           <span className="jv">{(grip * 85).toFixed(0)}mm</span>
         </label>
-        <button type="button" onClick={home}>
-          Home
-        </button>
+        <div className="viewport-actions">
+          <button type="button" onClick={home}>
+            Home
+          </button>
+          <button type="button" onClick={addBox}>
+            Add box
+          </button>
+          <button type="button" onClick={clearBoxes} disabled={boxCount === 0}>
+            Clear
+          </button>
+          <span className="count">
+            {boxCount} {boxCount === 1 ? 'box' : 'boxes'} on belt
+          </span>
+        </div>
       </div>
     </section>
   )

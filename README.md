@@ -7,7 +7,7 @@ robo-studio/
 ├── mise.toml          # pinned toolchain + dev tasks
 ├── frontend/          # Vite + React + TypeScript
 │   ├── src/api.ts     # typed fetch wrapper
-│   ├── src/robot/     # three.js viewport + procedural xArm 6 model
+│   ├── src/robot/     # three.js viewport, xArm 6 model, workcell
 │   └── vite.config.ts # proxies /api -> backend
 └── backend/           # Flask
     ├── app/__init__.py # create_app() factory
@@ -72,6 +72,48 @@ backend endpoint streaming live joint states would be another.
 Geometry is authored in the URDF's Z-up frame and the root is rotated into
 three.js' Y-up world, so every number in `xarm6.ts` can be compared directly
 against the vendor's spec.
+
+## The workcell
+
+`src/robot/cell.ts` puts the arm in a place to work: a 1.7 × 0.7 m bench at
+750 mm, a 840 mm belt conveyor bolted to it, and the 50 mm boxes that ride the
+belt. `buildCell()` returns `addBox()`, `clearBoxes()`, `setBeltSpeed()` and an
+`update(dt)` that the render loop drives.
+
+Unlike `xarm6.ts`, this file is authored directly in the Y-up world, in metres.
+Its exported constants are the layout — read them instead of hard-coding
+positions:
+
+| Constant | What it fixes |
+| --- | --- |
+| `TABLE` | Bench footprint and the top surface the arm is bolted to |
+| `WORK_LINE_Z` | The Z the arm and the belt share |
+| `ROBOT_BASE` | Where `robot.root` is placed |
+| `CONVEYOR` | Belt span, height, centre line and speed |
+| `PICK_POINT` | Centre of a box once the belt has stopped it |
+| `PALLET_AREA` | The clear strip in front, for a palletizing surface |
+
+The arm sits at the `+X` end because its home pose reaches along its own `-X`;
+the belt runs the length of the bench towards it. Both sit on `WORK_LINE_Z`,
+set back towards the rear edge, so the belt feeds straight down the arm's X axis
+and the front 430 mm of the bench stays clear.
+
+`PICK_POINT` lands 446 mm from the base, comfortably inside the 700 mm envelope.
+The clear strip in front is reachable across its full depth for anything from
+about `x = -0.30` rightwards — a box can be placed anywhere in
+`X -0.30…0.80`, `Z -0.04…0.31`. Only the far-left corner of the bench is out of
+range.
+
+Boxes are kinematic, not physical. They advance at the belt speed, queue behind
+one another, and stop at `PICK_POINT`. Each carries a `held` flag: set it and
+the belt leaves that box alone and stops queueing behind it, which is the hook a
+pick-and-place routine parents the box to the gripper through.
+
+```ts
+const box = cell.boxes.at(-1)!
+box.held = true                       // belt lets go
+gripper.attach(box.mesh)              // your grasp code owns it now
+```
 
 ## Adding an endpoint
 
