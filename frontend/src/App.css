@@ -1,0 +1,15 @@
+main {
+  margin: auto;
+  padding: 32px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+main strong {
+  color: var(--text-h);
+}
+
+.status {
+  margin-top: 20px;
+  font-size: 14px;
+}

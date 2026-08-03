@@ -1,0 +1,26 @@
+[tools]
+node = "24.19.0"
+python = "3.13.14"
+
+[env]
+_.python.venv = { path = "backend/.venv", create = true }
+
+[tasks.install]
+description = "Install frontend and backend dependencies"
+run = [
+  "npm --prefix frontend install",
+  "pip install -r backend/requirements.txt",
+]
+
+[tasks.frontend]
+description = "Run the Vite dev server"
+run = "npm --prefix frontend run dev"
+
+[tasks.backend]
+description = "Run the Flask dev server"
+dir = "backend"
+run = "flask --app app run --debug --port 8000"
+
+[tasks.dev]
+description = "Run both dev servers"
+depends = ["frontend", "backend"]
