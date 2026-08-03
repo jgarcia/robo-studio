@@ -1,8 +1,21 @@
 main {
-  margin: auto;
-  padding: 32px;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  padding: 24px 32px 28px;
   width: 100%;
   box-sizing: border-box;
+}
+
+/* The viewport takes the slack; the heading and status keep their own height. */
+main > .viewport {
+  flex: 1;
+}
+
+@media (max-width: 720px) {
+  main {
+    padding: 16px;
+  }
 }
 
 main strong {

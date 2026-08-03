@@ -1,4 +1,7 @@
 .viewport {
+  display: grid;
+  /* Stage takes the slack; the pose rail keeps a readable fixed width. */
+  grid-template-columns: minmax(0, 1fr) 320px;
   text-align: left;
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -7,9 +10,16 @@
   box-shadow: var(--shadow);
 }
 
+.viewport-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
 .viewport-stage {
   position: relative;
-  height: min(56vh, 460px);
+  flex: 1;
+  min-height: 380px;
   cursor: grab;
 }
 .viewport-stage:active {
@@ -64,7 +74,7 @@
   border-top: 1px solid var(--border);
   background: var(--social-bg);
 }
-@media (max-width: 720px) {
+@media (max-width: 900px) {
   .viewport-controls {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -88,7 +98,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-.viewport-controls input[type='range'] {
+.viewport input[type='range'] {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
@@ -96,17 +106,17 @@
   background: transparent;
   cursor: ew-resize;
 }
-.viewport-controls input[type='range']::-webkit-slider-runnable-track {
+.viewport input[type='range']::-webkit-slider-runnable-track {
   height: 3px;
   border-radius: 2px;
   background: var(--border);
 }
-.viewport-controls input[type='range']::-moz-range-track {
+.viewport input[type='range']::-moz-range-track {
   height: 3px;
   border-radius: 2px;
   background: var(--border);
 }
-.viewport-controls input[type='range']::-webkit-slider-thumb {
+.viewport input[type='range']::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
   width: 13px;
@@ -116,14 +126,14 @@
   background: var(--accent);
   border: 2px solid var(--bg);
 }
-.viewport-controls input[type='range']::-moz-range-thumb {
+.viewport input[type='range']::-moz-range-thumb {
   width: 13px;
   height: 13px;
   border-radius: 50%;
   background: var(--accent);
   border: 2px solid var(--bg);
 }
-.viewport-controls input[type='range']:focus-visible {
+.viewport input[type='range']:focus-visible {
   outline: 2px solid var(--accent-border);
   outline-offset: 4px;
   border-radius: 4px;
@@ -144,7 +154,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-.viewport-controls button {
+.viewport button {
   padding: 5px 14px;
   font: inherit;
   font-size: 13px;
@@ -154,11 +164,144 @@
   border-radius: 6px;
   cursor: pointer;
 }
-.viewport-controls button:hover:not(:disabled) {
+.viewport button:hover:not(:disabled) {
   background: var(--accent-border);
   color: var(--bg);
 }
-.viewport-controls button:disabled {
+.viewport button:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+/* Saved positions rail */
+
+.viewport-poses {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 16px 16px 18px;
+  border-left: 1px solid var(--border);
+  background: var(--social-bg);
+}
+.viewport-poses h2 {
+  font-size: 15px;
+  letter-spacing: normal;
+  margin: 0 0 12px;
+}
+
+.poses-teach {
+  display: flex;
+  gap: 6px;
+}
+.poses-teach input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 5px 10px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text-h);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.poses-teach input::placeholder {
+  color: var(--text);
+}
+.poses-teach input:focus-visible {
+  outline: 2px solid var(--accent-border);
+  outline-offset: 1px;
+}
+
+.poses-empty {
+  margin-top: 14px;
+  font-size: 13px;
+  line-height: 145%;
+}
+
+/* The rail is a fixed column, so a long list scrolls rather than stretching it. */
+.poses-list {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.poses-list li {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+}
+
+/* Recall and delete stay quiet: a rail of accent pills would out-shout the
+   actual actions under the stage. */
+.viewport .pose-go,
+.viewport .pose-del {
+  color: var(--text);
+  background: transparent;
+  border-color: transparent;
+}
+.viewport .pose-go:hover:not(:disabled),
+.viewport .pose-del:hover:not(:disabled) {
+  color: var(--text-h);
+  background: var(--bg);
+  border-color: var(--border);
+}
+
+.viewport .pose-go {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 10px;
+  text-align: left;
+}
+.pose-go .pose-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-h);
+}
+.pose-go .pose-angles {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.pose-go .pose-angles em {
+  font-style: normal;
+  opacity: 0.75;
+}
+
+.viewport .pose-del {
+  flex: 0 0 auto;
+  padding: 5px 9px;
+  font-size: 15px;
+  line-height: 1;
+}
+.viewport .pose-del:hover:not(:disabled) {
+  color: var(--accent);
+}
+
+@media (max-width: 900px) {
+  .viewport {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .viewport-stage {
+    height: min(56vh, 460px);
+    flex: none;
+  }
+  .viewport-poses {
+    border-left: none;
+    border-top: 1px solid var(--border);
+  }
+  .poses-list {
+    max-height: 40vh;
+  }
 }
