@@ -109,7 +109,6 @@ type Scene = {
   dispose: () => void
   robot: XArm6
   cell: Cell
-  retheme: () => void
   /** The handle's pose, expressed in the robot's base frame for the solver. */
   readHandle: () => ToolPose
   /** Puts the handle back on the tool — after a slider move, or a failed reach. */
@@ -264,16 +263,20 @@ function createScene(
     if (on) syncHandle()
   }
 
-  const retheme = () => {
+  // Pull the scene's colours off the stylesheet, so the palette lives in CSS
+  // and the 3D view can't drift away from the page around it. Read once: the
+  // palette no longer changes under us now that it does not follow the OS.
+  {
     const bg = cssColor('--bg', '#ffffff')
     scene.background = bg
     scene.fog = new THREE.Fog(bg, 4, 9)
     grid.material.color = cssColor('--border', '#e5e4e7')
+    // A dark page would need a heavier contact shadow to read at all; keep the
+    // rule tied to the background rather than to today's palette.
     const hsl = { h: 0, s: 0, l: 0 }
     bg.getHSL(hsl)
     shadowMat.opacity = hsl.l > 0.5 ? 0.22 : 0.45
   }
-  retheme()
 
   const resize = () => {
     const { clientWidth: w, clientHeight: h } = mount
@@ -312,7 +315,6 @@ function createScene(
   return {
     robot,
     cell,
-    retheme,
     readHandle,
     syncHandle,
     setHandle,
@@ -458,13 +460,7 @@ export default function Viewport() {
   useEffect(() => {
     const scene = createScene(canvasRef.current!, mountRef.current!, stepMove, dragHandle)
     sceneRef.current = scene
-
-    const media = window.matchMedia('(prefers-color-scheme: dark)')
-    const onTheme = () => scene.retheme()
-    media.addEventListener('change', onTheme)
-
     return () => {
-      media.removeEventListener('change', onTheme)
       scene.dispose()
       sceneRef.current = null
     }

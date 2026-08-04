@@ -74,7 +74,7 @@
   bottom: 36px;
   font-family: var(--mono);
   font-size: 12px;
-  color: var(--accent);
+  color: var(--accent-strong);
   pointer-events: none;
 }
 
@@ -173,7 +173,7 @@
 .viewport .tool-on,
 .viewport .tool-seg button[aria-pressed='true'] {
   color: var(--bg);
-  background: var(--accent-border);
+  background: var(--accent-strong);
 }
 
 /* Segmented pair: one outline around both, a hairline between. */
@@ -201,14 +201,14 @@
   padding: 5px 14px;
   font: inherit;
   font-size: 13px;
-  color: var(--accent);
+  color: var(--accent-strong);
   background: var(--accent-bg);
   border: 1px solid var(--accent-border);
   border-radius: 6px;
   cursor: pointer;
 }
 .viewport button:hover:not(:disabled) {
-  background: var(--accent-border);
+  background: var(--accent-strong);
   color: var(--bg);
 }
 .viewport button:disabled {
@@ -270,7 +270,7 @@
    suggestion. */
 .viewport .poses-playing {
   color: var(--bg);
-  background: var(--accent-border);
+  background: var(--accent-strong);
 }
 
 .poses-empty {
@@ -344,7 +344,7 @@
    is going, so this has to out-rank the disabled dimming to stay legible. */
 .poses-list li.pose-active .pose-go {
   opacity: 1;
-  color: var(--accent);
+  color: var(--accent-strong);
   background: var(--accent-bg);
   border-color: var(--accent-border);
 }
