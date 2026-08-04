@@ -7,7 +7,7 @@ main {
   box-sizing: border-box;
 }
 
-/* The viewport takes the slack; the heading and status keep their own height. */
+/* The viewport takes the slack; the status line keeps its own height. */
 main > .viewport {
   flex: 1;
 }

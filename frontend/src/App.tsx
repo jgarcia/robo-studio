@@ -22,7 +22,9 @@ function App() {
 
   return (
     <main>
-      <h1>robo-studio</h1>
+      {/* The stage is the page; a 56px banner over it was mostly margin. Kept
+          for the document outline, which would otherwise start at an h2. */}
+      <h1 className="sr-only">robo-studio</h1>
       <Viewport />
       <p className="status">
         Backend: <strong>{LABELS[status]}</strong>
