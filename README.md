@@ -74,6 +74,19 @@ Geometry is authored in the URDF's Z-up frame and the root is rotated into
 three.js' Y-up world, so every number in `xarm6.ts` can be compared directly
 against the vendor's spec.
 
+## Saved positions, and running them
+
+Teach a position and it goes on the rail. **Play** then runs the rail from the
+top, one position after the next, holding a beat at each arrival before setting
+off again — a list of positions plus a move between them is most of what a robot
+program is.
+
+A run is a snapshot of the rail taken when Play was pressed, so editing the list
+mid-run can't derail what's already going. The position being travelled to is
+lit, and the counter reads `2 of 5`. **Stop** leaves the arm exactly where it
+got to; so does touching a slider or the drag handle, since a hand on the
+controls always wins over anything scripted.
+
 ## Moving the arm by hand
 
 Two ways in, on top of the six joint sliders.

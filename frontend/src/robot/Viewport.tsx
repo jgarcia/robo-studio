@@ -13,9 +13,14 @@ const HOME_GRIP = 0.5
 
 /** Nominal speed of a scripted move, degrees per second on the fastest joint. */
 const JOINT_SPEED = 90
+/** Jaw speed, fractions of the full 85 mm span per second. */
+const GRIP_SPEED = 2.2
 const MIN_DURATION = 0.4
-/** Below this the arm is already parked; skip the ramp. */
+/** Below these the arm is already there; skip the ramp. */
 const EPSILON = 0.5
+const GRIP_EPSILON = 0.01
+/** Beat held at each taught position while a program runs, seconds. */
+const DWELL = 0.45
 
 /**
  * A taught pose: the full arm state, named so it can be recalled. Kept in React
@@ -37,6 +42,47 @@ type Move = {
   /** Progress, 0→1. */
   t: number
   duration: number
+}
+
+/**
+ * A run down the rail, driven by the same render loop as a single move: one leg
+ * in flight at a time, with a beat held at each position it arrives at.
+ */
+type Program = {
+  /** Snapshot taken when Play was pressed, so editing the rail mid-run can't derail it. */
+  poses: Pose[]
+  /** Which position the arm is currently travelling to. */
+  index: number
+  /** Seconds left of the pause at the position just reached. */
+  dwell: number
+}
+
+/**
+ * The ramp between two poses, or null when they are effectively the same pose.
+ *
+ * The longest-travelling joint sets the pace and the rest arrive with it. The
+ * jaws get their own speed rather than riding the joints' clock, so a leg that
+ * only opens or closes the gripper still ramps instead of snapping shut.
+ */
+function planMove(
+  fromAngles: number[],
+  fromGrip: number,
+  toAngles: number[],
+  toGrip: number,
+): Move | null {
+  const jointSpan = Math.max(
+    ...toAngles.map((target, i) => Math.abs(target - fromAngles[i])),
+  )
+  const gripSpan = Math.abs(toGrip - fromGrip)
+  if (jointSpan < EPSILON && gripSpan < GRIP_EPSILON) return null
+  return {
+    fromAngles,
+    toAngles,
+    fromGrip,
+    toGrip,
+    t: 0,
+    duration: Math.max(MIN_DURATION, jointSpan / JOINT_SPEED, gripSpan / GRIP_SPEED),
+  }
 }
 
 /** Reads a CSS custom property off :root so the scene tracks the page theme. */
@@ -312,8 +358,12 @@ export default function Viewport() {
    * joint limit, which is the one thing a joint slider can never tell you.
    */
   const [shortfall, setShortfall] = useState<number | null>(null)
-  /** The solver seeds from the live pose, and reads it outside React's render. */
+  /**
+   * Where the arm is, readable outside React's render: the solver seeds from it
+   * every drag frame, and a program reads it when planning its next leg.
+   */
   const anglesRef = useRef(angles)
+  const gripRef = useRef(grip)
 
   const [poses, setPoses] = useState<Pose[]>([])
   const [poseName, setPoseName] = useState('')
@@ -321,28 +371,68 @@ export default function Viewport() {
   const nextPoseId = useRef(1)
 
   /**
-   * Advances the active move. Only touches refs and setters, so it stays stable
-   * for the lifetime of the scene's render loop.
+   * The run in progress, counted against the rail as it was when Play was
+   * pressed — deleting a position mid-run can't renumber what's already going.
+   * Null when nothing is running.
+   */
+  const [run, setRun] = useState<{ leg: number; total: number } | null>(null)
+  /** Which position the arm is travelling to, so the rail can show its place. */
+  const [activePose, setActivePose] = useState<number | null>(null)
+  const programRef = useRef<Program | null>(null)
+
+  /**
+   * Advances the leg in flight, and when a program is running, starts the next
+   * one. Only touches refs and setters, so it stays stable for the lifetime of
+   * the scene's render loop.
    */
   const stepMove = useCallback((dt: number) => {
     const move = moveRef.current
-    if (!move) return
-    move.t = Math.min(move.t + dt / move.duration, 1)
-    // Smoothstep: the arm eases out of rest and settles instead of snapping.
-    const k = move.t * move.t * (3 - 2 * move.t)
-    setAngles(move.fromAngles.map((a, i) => a + (move.toAngles[i] - a) * k))
-    setGrip(move.fromGrip + (move.toGrip - move.fromGrip) * k)
-    if (move.t === 1) {
+    if (move) {
+      move.t = Math.min(move.t + dt / move.duration, 1)
+      // Smoothstep: the arm eases out of rest and settles instead of snapping.
+      const k = move.t * move.t * (3 - 2 * move.t)
+      setAngles(move.fromAngles.map((a, i) => a + (move.toAngles[i] - a) * k))
+      setGrip(move.fromGrip + (move.toGrip - move.fromGrip) * k)
+      if (move.t < 1) return
       moveRef.current = null
-      setMoving(false)
+      // A program pauses on arrival before setting off again. A lone move is
+      // simply over.
+      if (programRef.current) programRef.current.dwell = DWELL
+      else setMoving(false)
+      return
     }
+
+    const program = programRef.current
+    if (!program) return
+    program.dwell -= dt
+    if (program.dwell > 0) return
+
+    program.index += 1
+    if (program.index >= program.poses.length) {
+      programRef.current = null
+      setMoving(false)
+      setRun(null)
+      setActivePose(null)
+      return
+    }
+
+    const next = program.poses[program.index]
+    setActivePose(next.id)
+    setRun({ leg: program.index + 1, total: program.poses.length })
+    moveRef.current = planMove(anglesRef.current, gripRef.current, next.angles, next.grip)
+    // Two identical positions in a row have no ramp between them; hold the beat
+    // again rather than falling through and skipping the rest of the rail.
+    if (!moveRef.current) program.dwell = DWELL
   }, [])
 
-  /** A hand on a slider always wins over a move in flight. */
+  /** A hand on a slider always wins over anything in flight, program included. */
   const cancelMove = useCallback(() => {
-    if (!moveRef.current) return
+    if (!moveRef.current && !programRef.current) return
     moveRef.current = null
+    programRef.current = null
     setMoving(false)
+    setRun(null)
+    setActivePose(null)
   }, [])
 
   /**
@@ -384,6 +474,7 @@ export default function Viewport() {
     const scene = sceneRef.current
     if (!scene) return
     anglesRef.current = angles
+    gripRef.current = grip
     scene.robot.setJoints(angles)
     scene.robot.setGripper(grip)
     // Sliders, homing and pose recall all move the arm out from under the
@@ -432,28 +523,38 @@ export default function Viewport() {
   const moveTo = useCallback(
     (toAngles: number[], toGrip: number) => {
       setShortfall(null)
-      const span = Math.max(...toAngles.map((target, i) => Math.abs(target - angles[i])))
-      if (span < EPSILON) {
-        // Already there — nothing to ramp, just close out the gripper travel.
+      const move = planMove(angles, grip, toAngles, toGrip)
+      if (!move) {
+        // Already there — nothing to ramp.
         setAngles(toAngles)
         setGrip(toGrip)
         return
       }
-      moveRef.current = {
-        fromAngles: angles,
-        toAngles,
-        fromGrip: grip,
-        toGrip,
-        t: 0,
-        // The longest-travelling joint sets the pace; the rest arrive with it.
-        duration: Math.max(MIN_DURATION, span / JOINT_SPEED),
-      }
+      moveRef.current = move
       setMoving(true)
     },
     [angles, grip],
   )
 
   const home = useCallback(() => moveTo(HOME, HOME_GRIP), [moveTo])
+
+  /**
+   * Runs the rail from the top, one taught position after the next. Chaining
+   * recalls is most of what a robot program is — this is that, with the list on
+   * the right as the program.
+   */
+  const play = useCallback(() => {
+    if (poses.length === 0) return
+    setShortfall(null)
+    programRef.current = { poses, index: 0, dwell: 0 }
+    const first = poses[0]
+    setActivePose(first.id)
+    moveRef.current = planMove(angles, grip, first.angles, first.grip)
+    // Standing on the first position already: hold the beat, then carry on.
+    if (!moveRef.current) programRef.current.dwell = DWELL
+    setMoving(true)
+    setRun({ leg: 1, total: poses.length })
+  }, [poses, angles, grip])
 
   const toggleHandle = useCallback(() => {
     setShortfall(null)
@@ -595,8 +696,12 @@ export default function Viewport() {
           </div>
 
           <div className="viewport-actions">
+            {/* Just "Home": the button is busy for a pose recall and a whole
+                program run too, and calling either of those "Homing…" is a
+                lie. Being disabled already says it is busy, and the rail's
+                counter says what it is busy with. */}
             <button type="button" onClick={home} disabled={moving}>
-              {moving ? 'Homing…' : 'Home'}
+              Home
             </button>
             <button type="button" onClick={addBox}>
               Add box
@@ -625,14 +730,30 @@ export default function Viewport() {
           <button type="submit">Save</button>
         </form>
 
+        {poses.length > 0 && (
+          <div className="poses-run">
+            <button
+              type="button"
+              className={run ? 'poses-playing' : undefined}
+              onClick={run ? cancelMove : play}
+            >
+              {run ? 'Stop' : 'Play'}
+            </button>
+            <span className="poses-run-note">
+              {run ? `${run.leg} of ${run.total}` : `Run all ${poses.length} in order`}
+            </span>
+          </div>
+        )}
+
         {poses.length === 0 ? (
           <p className="poses-empty">
-            Pose the arm with the sliders, then save it here to recall it later.
+            Pose the arm with the sliders or the drag handle, then save it here.
+            Save a few and Play runs them in order.
           </p>
         ) : (
           <ul className="poses-list">
             {poses.map((pose) => (
-              <li key={pose.id}>
+              <li key={pose.id} className={pose.id === activePose ? 'pose-active' : undefined}>
                 <button
                   type="button"
                   className="pose-go"

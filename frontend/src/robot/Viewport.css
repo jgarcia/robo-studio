@@ -255,6 +255,24 @@
   outline-offset: 1px;
 }
 
+.poses-run {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+.poses-run-note {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+/* Lit while the run is going, so Stop reads as the live state and not a
+   suggestion. */
+.viewport .poses-playing {
+  color: var(--bg);
+  background: var(--accent-border);
+}
+
 .poses-empty {
   margin-top: 14px;
   font-size: 13px;
@@ -320,6 +338,15 @@
 .pose-go .pose-angles em {
   font-style: normal;
   opacity: 0.75;
+}
+
+/* The position being travelled to. Every recall button is disabled while a run
+   is going, so this has to out-rank the disabled dimming to stay legible. */
+.poses-list li.pose-active .pose-go {
+  opacity: 1;
+  color: var(--accent);
+  background: var(--accent-bg);
+  border-color: var(--accent-border);
 }
 
 .viewport .pose-del {
