@@ -66,12 +66,52 @@ offsets rather than the vendor's STL meshes, so there are no binaries in the
 repo.
 
 `buildXArm6()` returns `setJoints(degrees[6])` and `setGripper(0..1)`. Drive
-those from anywhere — the sliders in `Viewport.tsx` are just one caller, and a
-backend endpoint streaming live joint states would be another.
+those from anywhere — the sliders in `Viewport.tsx` are just one caller, the
+drag handle below is another, and a backend endpoint streaming live joint states
+would be a third.
 
 Geometry is authored in the URDF's Z-up frame and the root is rotated into
 three.js' Y-up world, so every number in `xarm6.ts` can be compared directly
 against the vendor's spec.
+
+## Moving the arm by hand
+
+Two ways in, on top of the six joint sliders.
+
+**Drag tool** puts a gizmo on the gripper. Pull it and the arm follows —
+`src/robot/ik.ts` solves the joint angles for wherever the handle went, once per
+frame. *Move* translates the tool, *Rotate* turns it on the spot, and the
+*Base*/*Tool* switch picks whose axes you drag along: the cell's, or the
+gripper's own. Tool axes are the ones an approach and a retreat are written in.
+
+The readout says **Out of reach** when the arm can't get to the handle, with how
+far short it stopped. That is a real answer, not a failure — the arm keeps
+stretching towards the handle and the gap between the two is the shortfall. It
+turns up sooner than you'd expect near full extension: from `home`, with the
+tool held level, there is only about 43 mm of lift available, because the wrist
+is already 614 mm out along a 641 mm two-link span. Fold the elbow in first and
+the same drag gets 300 mm.
+
+### Inverse kinematics
+
+`ik.ts` is a damped-least-squares solver, not the closed form. The xArm 6 has no
+spherical wrist to make the closed form available: J4 and J5 do intersect, but
+J6's axis stays 76 mm off that point in every pose, so position and orientation
+never decouple. Iterating suits a drag better anyway — it seeds from the pose
+the arm is standing in, which is what stops the elbow flipping to a mirror
+configuration halfway through a drag.
+
+`solveIk(target, seed)` always returns angles inside the joint limits; check
+`reached` before trusting them. It answers near the seed by design, so from an
+unrelated seed it settles into a local minimum for a minority of targets — see
+the comment at the top of the file before reusing it to plan a move from cold.
+`forward(angles)` is the other half, and the TCP readout in the corner of the
+viewport is just that function.
+
+Known wart, inherited from three.js `TransformControls`: grabbing the gizmo
+nudges the tool about 10 mm before you have moved the pointer at all. The
+control measures the drag against a plane that is still oriented for the
+previous frame, and it happens with any object, not just this arm.
 
 ## The workcell
 

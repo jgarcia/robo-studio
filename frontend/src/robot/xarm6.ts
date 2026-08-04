@@ -35,6 +35,13 @@ export const JOINTS: JointSpec[] = [
 /** Gripper jaw travel, metres per finger (UFactory Gripper: 0–85 mm span). */
 export const GRIPPER_STROKE = 0.0425
 
+/**
+ * Tool centre point along the flange's +Z, metres — between the fingertips of
+ * the closed jaws. `ik.ts` reproduces the chain analytically and has to end at
+ * the same point, so both read this.
+ */
+export const TCP_OFFSET = 0.172
+
 /** Materials are per-instance so `dispose` can't strand a second robot. */
 type Materials = ReturnType<typeof makeMaterials>
 
@@ -242,7 +249,7 @@ export function buildXArm6(): XArm6 {
   parent.add(gripper.group)
 
   const tcp = new THREE.Object3D()
-  tcp.position.z = 0.172
+  tcp.position.z = TCP_OFFSET
   gripper.group.add(tcp)
 
   const setJoints = (degrees: number[]) => {

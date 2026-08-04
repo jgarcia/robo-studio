@@ -66,6 +66,18 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Sits above the TCP readout, so a failed reach reads next to the numbers that
+   stopped changing. */
+.viewport-reach {
+  position: absolute;
+  right: 16px;
+  bottom: 36px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--accent);
+  pointer-events: none;
+}
+
 .viewport-controls {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -139,6 +151,7 @@
   border-radius: 4px;
 }
 
+.viewport-tool,
 .viewport-actions {
   grid-column: 1 / -1;
   display: flex;
@@ -146,6 +159,36 @@
   align-items: center;
   gap: 8px;
   margin-top: 10px;
+}
+
+.viewport-tool {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.tool-hint {
+  font-size: 12px;
+}
+
+/* Pressed state for the mode toggle, which stays lit while dragging is armed. */
+.viewport .tool-on,
+.viewport .tool-seg button[aria-pressed='true'] {
+  color: var(--bg);
+  background: var(--accent-border);
+}
+
+/* Segmented pair: one outline around both, a hairline between. */
+.tool-seg {
+  display: flex;
+}
+.viewport .tool-seg button {
+  border-radius: 0;
+}
+.viewport .tool-seg button:first-child {
+  border-radius: 6px 0 0 6px;
+}
+.viewport .tool-seg button:last-child {
+  border-left-width: 0;
+  border-radius: 0 6px 6px 0;
 }
 .viewport-actions .count {
   margin-left: 2px;

@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import { TransformControls } from 'three/addons/controls/TransformControls.js'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { buildXArm6, JOINTS, type XArm6 } from './xarm6'
 import { buildCell, ROBOT_BASE, TABLE, type Cell } from './cell'
+import { forward, solveIk, type ToolPose } from './ik'
 import './Viewport.css'
 
 const HOME = JOINTS.map((j) => j.home)
@@ -43,11 +45,30 @@ const cssColor = (name: string, fallback: string) =>
     getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback,
   )
 
+/**
+ * How the drag handle behaves: which of the tool's six degrees of freedom it
+ * offers, and whose axes it offers them along.
+ */
+export type Handle = {
+  on: boolean
+  mode: 'translate' | 'rotate'
+  /**
+   * `world` drags along the cell's axes; `local` drags along the tool's own,
+   * which is the frame approach and retreat are naturally expressed in.
+   */
+  space: 'world' | 'local'
+}
+
 type Scene = {
   dispose: () => void
   robot: XArm6
   cell: Cell
   retheme: () => void
+  /** The handle's pose, expressed in the robot's base frame for the solver. */
+  readHandle: () => ToolPose
+  /** Puts the handle back on the tool — after a slider move, or a failed reach. */
+  syncHandle: () => void
+  setHandle: (handle: Handle) => void
 }
 
 /** Centre of interest: the working span between the belt and the arm. */
@@ -57,6 +78,7 @@ function createScene(
   canvas: HTMLCanvasElement,
   mount: HTMLElement,
   onFrame: (dt: number) => void,
+  onHandleMoved: () => void,
 ): Scene {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
@@ -124,6 +146,78 @@ function createScene(
   robot.root.position.set(...ROBOT_BASE)
   scene.add(robot.root)
 
+  // The drag handle. An empty object that rides on the tool: the gizmo moves
+  // it, IK chases it, and it gets pinned back onto whatever the arm reached.
+  const handle = new THREE.Object3D()
+  scene.add(handle)
+
+  const gizmo = new TransformControls(camera, canvas)
+  gizmo.setSize(0.78)
+  gizmo.attach(handle)
+  gizmo.enabled = false
+  const gizmoHelper = gizmo.getHelper()
+  gizmoHelper.visible = false
+  scene.add(gizmoHelper)
+
+  // Orbiting while dragging the handle would spin the camera out from under the
+  // pointer, so the two controls take turns.
+  gizmo.addEventListener('dragging-changed', (e) => {
+    controls.enabled = !e.value
+  })
+  gizmo.addEventListener('objectChange', onHandleMoved)
+
+  const pinToTool = () => {
+    robot.root.updateMatrixWorld(true)
+    robot.tcp.getWorldPosition(handle.position)
+    robot.tcp.getWorldQuaternion(handle.quaternion)
+  }
+  pinToTool()
+
+  /**
+   * While a drag is in flight the handle belongs to the gizmo alone.
+   *
+   * It is tempting to keep pulling the handle back onto the gripper so the two
+   * never separate, but the gizmo measures a drag as an offset against a plane
+   * it parks at the handle — move the handle and that plane moves too, so the
+   * reading shifts under its own feet. Out past the envelope and back, the arm
+   * then lands about a centimetre from where it started rather than exactly on
+   * it. Leaving the handle alone keeps a drag reversible, and letting it pull
+   * away from the gripper is the honest picture anyway: the gap is how far you
+   * are asking for more arm than there is.
+   */
+  const syncHandle = () => {
+    if (gizmo.dragging) return
+    pinToTool()
+  }
+
+  // Let go and the handle comes back to the tool, wherever the arm got to.
+  gizmo.addEventListener('mouseUp', pinToTool)
+
+  const basePose: ToolPose = {
+    position: new THREE.Vector3(),
+    quaternion: new THREE.Quaternion(),
+  }
+  const toBase = new THREE.Matrix4()
+  const discard = new THREE.Vector3()
+
+  const readHandle = () => {
+    handle.updateMatrixWorld(true)
+    robot.root.updateWorldMatrix(true, false)
+    // The solver works in the robot's own Z-up base frame; the handle lives in
+    // the Y-up world, on a bench, 420 mm off centre.
+    toBase.copy(robot.root.matrixWorld).invert().multiply(handle.matrixWorld)
+    toBase.decompose(basePose.position, basePose.quaternion, discard)
+    return basePose
+  }
+
+  const setHandle = ({ on, mode, space }: Handle) => {
+    gizmo.enabled = on
+    gizmoHelper.visible = on
+    gizmo.setMode(mode)
+    gizmo.setSpace(space)
+    if (on) syncHandle()
+  }
+
   const retheme = () => {
     const bg = cssColor('--bg', '#ffffff')
     scene.background = bg
@@ -173,11 +267,16 @@ function createScene(
     robot,
     cell,
     retheme,
+    readHandle,
+    syncHandle,
+    setHandle,
     dispose: () => {
       cancelAnimationFrame(frame)
       ro.disconnect()
       io.disconnect()
       controls.dispose()
+      scene.remove(gizmoHelper)
+      gizmo.dispose()
       robot.dispose()
       cell.dispose()
       grid.geometry.dispose()
@@ -198,10 +297,23 @@ export default function Viewport() {
 
   const [angles, setAngles] = useState<number[]>(HOME)
   const [grip, setGrip] = useState(HOME_GRIP)
-  const [tcp, setTcp] = useState<[number, number, number]>([0, 0, 0])
   const [boxCount, setBoxCount] = useState(0)
   const [moving, setMoving] = useState(false)
   const moveRef = useRef<Move | null>(null)
+
+  const [handle, setHandleState] = useState<Handle>({
+    on: false,
+    mode: 'translate',
+    space: 'world',
+  })
+  /**
+   * How far short of the handle the arm came, metres — null while it is keeping
+   * up. Non-null means the target left the envelope or the arm is against a
+   * joint limit, which is the one thing a joint slider can never tell you.
+   */
+  const [shortfall, setShortfall] = useState<number | null>(null)
+  /** The solver seeds from the live pose, and reads it outside React's render. */
+  const anglesRef = useRef(angles)
 
   const [poses, setPoses] = useState<Pose[]>([])
   const [poseName, setPoseName] = useState('')
@@ -226,8 +338,35 @@ export default function Viewport() {
     }
   }, [])
 
+  /** A hand on a slider always wins over a move in flight. */
+  const cancelMove = useCallback(() => {
+    if (!moveRef.current) return
+    moveRef.current = null
+    setMoving(false)
+  }, [])
+
+  /**
+   * Runs on every frame of a handle drag: solve the arm onto wherever the
+   * handle has been dragged to, seeded from the pose it is standing in so it
+   * follows rather than jumping to some other way of reaching the same point.
+   */
+  const dragHandle = useCallback(() => {
+    const scene = sceneRef.current
+    if (!scene) return
+    cancelMove()
+
+    const solution = solveIk(scene.readHandle(), anglesRef.current)
+    anglesRef.current = solution.angles
+    setAngles(solution.angles)
+    setShortfall(solution.reached ? null : solution.positionError)
+
+    // Straight into the scene as well as into state: a drag produces frames
+    // faster than React commits them, and the arm should track the hand.
+    scene.robot.setJoints(solution.angles)
+  }, [cancelMove])
+
   useEffect(() => {
-    const scene = createScene(canvasRef.current!, mountRef.current!, stepMove)
+    const scene = createScene(canvasRef.current!, mountRef.current!, stepMove, dragHandle)
     sceneRef.current = scene
 
     const media = window.matchMedia('(prefers-color-scheme: dark)')
@@ -239,34 +378,43 @@ export default function Viewport() {
       scene.dispose()
       sceneRef.current = null
     }
-  }, [stepMove])
+  }, [stepMove, dragHandle])
 
   useEffect(() => {
     const scene = sceneRef.current
     if (!scene) return
+    anglesRef.current = angles
     scene.robot.setJoints(angles)
     scene.robot.setGripper(grip)
-    scene.robot.root.updateMatrixWorld(true)
-    const p = scene.robot.tcp.getWorldPosition(new THREE.Vector3())
-    // World is Y-up and the base is up on the bench; report in the robot's own
-    // Z-up base frame, millimetres.
-    setTcp([
-      (p.x - ROBOT_BASE[0]) * 1000,
-      -(p.z - ROBOT_BASE[2]) * 1000,
-      (p.y - ROBOT_BASE[1]) * 1000,
-    ])
+    // Sliders, homing and pose recall all move the arm out from under the
+    // handle; bring it along so the two never disagree.
+    scene.syncHandle()
   }, [angles, grip])
 
-  /** A hand on a slider always wins over a move in flight. */
-  const cancelMove = useCallback(() => {
-    if (!moveRef.current) return
-    moveRef.current = null
-    setMoving(false)
-  }, [])
+  /**
+   * Tool centre point in the robot's own base frame, millimetres — the frame
+   * the xArm interface quotes and the one IK answers in.
+   *
+   * Derived rather than stored. A scripted move calls `setAngles` on every
+   * animation frame, and answering each one from an effect with a `setTcp`
+   * chains a state update per frame, which is a rendering loop as far as React
+   * is concerned: past fifty frames it gives up and logs "maximum update depth
+   * exceeded". Reading the pose during render breaks the chain, and it no
+   * longer has to go via the scene graph to do it.
+   */
+  const tcp = useMemo(() => {
+    const { position } = forward(angles)
+    return [position.x * 1000, position.y * 1000, position.z * 1000]
+  }, [angles])
+
+  useEffect(() => {
+    sceneRef.current?.setHandle(handle)
+  }, [handle])
 
   const setJoint = useCallback(
     (i: number, value: number) => {
       cancelMove()
+      setShortfall(null)
       setAngles((prev) => prev.map((v, j) => (j === i ? value : v)))
     },
     [cancelMove],
@@ -283,6 +431,7 @@ export default function Viewport() {
   /** Ramps the arm to a target pose. The joint-space move every button drives. */
   const moveTo = useCallback(
     (toAngles: number[], toGrip: number) => {
+      setShortfall(null)
       const span = Math.max(...toAngles.map((target, i) => Math.abs(target - angles[i])))
       if (span < EPSILON) {
         // Already there — nothing to ramp, just close out the gripper travel.
@@ -305,6 +454,11 @@ export default function Viewport() {
   )
 
   const home = useCallback(() => moveTo(HOME, HOME_GRIP), [moveTo])
+
+  const toggleHandle = useCallback(() => {
+    setShortfall(null)
+    setHandleState((h) => ({ ...h, on: !h.on }))
+  }, [])
 
   /** Captures wherever the arm is right now, named or auto-numbered. */
   const savePose = useCallback(
@@ -347,6 +501,11 @@ export default function Viewport() {
             <strong>UFactory xArm 6</strong>
             <span>+ parallel gripper</span>
           </div>
+          {shortfall !== null && (
+            <output className="viewport-reach">
+              Out of reach — {(shortfall * 1000).toFixed(0)} mm short
+            </output>
+          )}
           <output className="viewport-tcp">
             TCP&nbsp;
             {(['X', 'Y', 'Z'] as const).map((axis, i) => (
@@ -384,6 +543,57 @@ export default function Viewport() {
             />
             <span className="jv">{(grip * 85).toFixed(0)}mm</span>
           </label>
+          <div className="viewport-tool">
+            <button
+              type="button"
+              className={handle.on ? 'tool-on' : undefined}
+              aria-pressed={handle.on}
+              onClick={toggleHandle}
+            >
+              Drag tool
+            </button>
+            {handle.on ? (
+              <>
+                <div className="tool-seg" role="group" aria-label="What the handle does">
+                  <button
+                    type="button"
+                    aria-pressed={handle.mode === 'translate'}
+                    onClick={() => setHandleState((h) => ({ ...h, mode: 'translate' }))}
+                  >
+                    Move
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={handle.mode === 'rotate'}
+                    onClick={() => setHandleState((h) => ({ ...h, mode: 'rotate' }))}
+                  >
+                    Rotate
+                  </button>
+                </div>
+                {/* Base is the cell's axes, tool is the gripper's own — the
+                    frame an approach or a retreat is naturally written in. */}
+                <div className="tool-seg" role="group" aria-label="Axes to drag along">
+                  <button
+                    type="button"
+                    aria-pressed={handle.space === 'world'}
+                    onClick={() => setHandleState((h) => ({ ...h, space: 'world' }))}
+                  >
+                    Base
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={handle.space === 'local'}
+                    onClick={() => setHandleState((h) => ({ ...h, space: 'local' }))}
+                  >
+                    Tool
+                  </button>
+                </div>
+              </>
+            ) : (
+              <span className="tool-hint">Pull the gripper where you want it.</span>
+            )}
+          </div>
+
           <div className="viewport-actions">
             <button type="button" onClick={home} disabled={moving}>
               {moving ? 'Homing…' : 'Home'}
