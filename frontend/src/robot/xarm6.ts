@@ -36,6 +36,24 @@ export const JOINTS: JointSpec[] = [
 export const GRIPPER_STROKE = 0.0425
 
 /**
+ * How far each pad's gripping face sits from the tool's centre line with the
+ * jaws fully closed, metres. The pads are drawn from this, and grasping
+ * measures against it, so what touches a box is what you see touch it.
+ */
+export const PAD_FACE_CLOSED = 0.012
+const PAD_THICKNESS = 0.005
+
+/** Distance between the two pad faces at a given opening (0 closed … 1 open), metres. */
+export function jawGap(opening: number): number {
+  return 2 * (PAD_FACE_CLOSED + THREE.MathUtils.clamp(opening, 0, 1) * GRIPPER_STROKE)
+}
+
+/** The pads' extent along the tool's Z, relative to the TCP, metres. */
+export const PAD_SPAN_Z: [number, number] = [-0.041, 0.009]
+/** The pads' half-width along the tool's Y, metres. */
+export const PAD_HALF_WIDTH = 0.023
+
+/**
  * Tool centre point along the flange's +Z, metres — between the fingertips of
  * the closed jaws. `ik.ts` reproduces the chain analytically and has to end at
  * the same point, so both read this.
@@ -188,8 +206,16 @@ function buildGripper(m: Materials) {
     const jaw = mesh(new THREE.BoxGeometry(0.014, 0.05, 0.062), m.shell)
     jaw.position.set(side * 0.024, 0, 0.152)
     finger.add(jaw)
-    const pad = mesh(new THREE.BoxGeometry(0.005, 0.046, 0.05), m.dark)
-    pad.position.set(side * 0.0145, 0, 0.156)
+    const [padLow, padHigh] = PAD_SPAN_Z
+    const pad = mesh(
+      new THREE.BoxGeometry(PAD_THICKNESS, PAD_HALF_WIDTH * 2, padHigh - padLow),
+      m.dark,
+    )
+    pad.position.set(
+      side * (PAD_FACE_CLOSED + PAD_THICKNESS / 2),
+      0,
+      TCP_OFFSET + (padLow + padHigh) / 2,
+    )
     finger.add(pad)
     g.add(finger)
     fingers.push(finger)
