@@ -12,6 +12,26 @@ main > .viewport {
   flex: 1;
 }
 
+/* Desktop: pin the page to the window so the controls are always on screen —
+   the viewport fills what is left between the padding and the status line.
+   Matches the locked layout in Viewport.css. */
+@media (min-width: 901px) and (min-height: 560px) {
+  /* `flex: none`, not the `flex: 1` above: as a growing flex item its height
+     is ignored and #root sizes to the content, so a long program on the rail
+     stretched the whole page again. */
+  main {
+    flex: none;
+    height: 100svh;
+    min-height: 0;
+  }
+  main > .viewport {
+    min-height: 0;
+  }
+  .status {
+    margin-top: 12px;
+  }
+}
+
 @media (max-width: 720px) {
   main {
     padding: 16px;
