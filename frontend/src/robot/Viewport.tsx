@@ -4,8 +4,18 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { TransformControls } from 'three/addons/controls/TransformControls.js'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { buildXArm6, JOINTS, type XArm6 } from './xarm6'
-import { buildCell, ROBOT_BASE, TABLE, type Cell } from './cell'
+import { buildCell, ROBOT_BASE, TABLE, type Cell, type CellBox } from './cell'
+import { canGrasp, CONTACT_OPENING, RELEASE_MARGIN, uprightKeepingYaw } from './grasp'
+import { FLOWS, type Flow } from './programs'
 import { forward, solveIk, type ToolPose } from './ik'
+import {
+  fromValues,
+  jogPose,
+  solveToPose,
+  toValues,
+  type JogAxis,
+  type JogFrame,
+} from './cartesian'
 import './Viewport.css'
 
 const HOME = JOINTS.map((j) => j.home)
@@ -21,6 +31,93 @@ const EPSILON = 0.5
 const GRIP_EPSILON = 0.01
 /** Beat held at each taught position while a program runs, seconds. */
 const DWELL = 0.45
+
+/** Jog increments on offer: millimetres for a move, degrees for a turn. */
+const JOG_STEPS = [1, 5, 10]
+const JOG_AXES: { axis: JogAxis; label: string }[] = [
+  { axis: 'x', label: 'X' },
+  { axis: 'y', label: 'Y' },
+  { axis: 'z', label: 'Z' },
+  { axis: 'rx', label: 'Rx' },
+  { axis: 'ry', label: 'Ry' },
+  { axis: 'rz', label: 'Rz' },
+]
+/** Hold a jog button this long and it starts repeating, then every REPEAT. */
+const JOG_HOLD_MS = 350
+const JOG_REPEAT_MS = 90
+
+/** The typed pose fields, in `toValues` order. */
+const POSE_FIELDS = [
+  { label: 'X', unit: 'mm' },
+  { label: 'Y', unit: 'mm' },
+  { label: 'Z', unit: 'mm' },
+  { label: 'Roll', unit: '°' },
+  { label: 'Pitch', unit: '°' },
+  { label: 'Yaw', unit: '°' },
+]
+
+/**
+ * A readout number without the noise: "-0.0" reads as 0, and ±180° — the same
+ * angle — always reads as 180 so a tool pointing straight down doesn't flicker
+ * between the two.
+ */
+function formatValue(value: number, digits: number): string {
+  const text = value.toFixed(digits)
+  const zero = (0).toFixed(digits)
+  const half = (180).toFixed(digits)
+  if (text === `-${zero}`) return zero
+  if (text === `-${half}`) return half
+  return text
+}
+
+/**
+ * A jog button: a click steps once, holding it keeps stepping, the way a
+ * pendant's jog keys behave. Keyboard activation (Enter/Space) steps once.
+ */
+function JogButton({
+  onStep,
+  label,
+  children,
+}: {
+  onStep: () => void
+  label: string
+  children: React.ReactNode
+}) {
+  const stepRef = useRef(onStep)
+  stepRef.current = onStep
+  const timer = useRef<number | undefined>(undefined)
+
+  const stop = useCallback(() => {
+    window.clearTimeout(timer.current)
+    window.clearInterval(timer.current)
+    timer.current = undefined
+  }, [])
+  useEffect(() => stop, [stop])
+
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return
+        stepRef.current()
+        timer.current = window.setTimeout(() => {
+          timer.current = window.setInterval(() => stepRef.current(), JOG_REPEAT_MS)
+        }, JOG_HOLD_MS)
+      }}
+      onPointerUp={stop}
+      onPointerLeave={stop}
+      onPointerCancel={stop}
+      // Pointer presses already stepped on pointerdown; detail is 0 only for a
+      // keyboard-triggered click.
+      onClick={(e) => {
+        if (e.detail === 0) stepRef.current()
+      }}
+    >
+      {children}
+    </button>
+  )
+}
 
 /**
  * A taught pose: the full arm state, named so it can be recalled. Kept in React
@@ -361,11 +458,41 @@ export default function Viewport() {
    */
   const [shortfall, setShortfall] = useState<number | null>(null)
   /**
+   * Why the last jog or typed pose was refused, tagged with the angles it was
+   * refused at. A refusal leaves the arm where it is, so it stays on screen
+   * until anything moves the arm — derived by comparing `at`, no effect needed.
+   */
+  const [refusal, setRefusal] = useState<{ text: string; at: number[] } | null>(null)
+
+  /** The exact pose the last jog asked for, and the angles it got there with. */
+  const jogTargetRef = useRef<{ pose: ToolPose; angles: number[] } | null>(null)
+  const [jogFrame, setJogFrame] = useState<JogFrame>('base')
+  const [jogStep, setJogStep] = useState(JOG_STEPS[1])
+  /**
+   * The typed pose while someone is editing it; null shows the live TCP. Kept
+   * as strings so a half-typed "-" or "12." survives a render.
+   */
+  const [draft, setDraft] = useState<string[] | null>(null)
+  /**
    * Where the arm is, readable outside React's render: the solver seeds from it
    * every drag frame, and a program reads it when planning its next leg.
    */
   const anglesRef = useRef(angles)
   const gripRef = useRef(grip)
+
+  /** The box in the gripper, if any. */
+  const heldRef = useRef<CellBox | null>(null)
+  const [holding, setHolding] = useState(false)
+  /**
+   * How wide the jaws were while the arm was put in place — what a closing
+   * stroke went around the box with. Not simply last frame's opening: a
+   * program closes the jaws over many frames, and by the frame that reaches
+   * the box they are nearly shut. Moving the arm resets it to the opening the
+   * arm moved with; opening further raises it; closing leaves it alone.
+   */
+  const strokeOpeningRef = useRef(grip)
+  /** Last synced state, to tell what changed. */
+  const syncedRef = useRef({ angles, grip })
 
   const [poses, setPoses] = useState<Pose[]>([])
   const [poseName, setPoseName] = useState('')
@@ -472,7 +599,47 @@ export default function Viewport() {
     anglesRef.current = angles
     gripRef.current = grip
     scene.robot.setJoints(angles)
-    scene.robot.setGripper(grip)
+
+    const before = syncedRef.current
+    syncedRef.current = { angles, grip }
+    // By value: a scripted move hands over a fresh array every frame even when
+    // only the jaws are moving.
+    const armMoved = angles.some((a, i) => Math.abs(a - before.angles[i]) > 1e-6)
+    if (armMoved) strokeOpeningRef.current = before.grip
+    strokeOpeningRef.current = Math.max(strokeOpeningRef.current, grip)
+
+    const { robot, cell } = scene
+    const held = heldRef.current
+    if (held && grip > CONTACT_OPENING + RELEASE_MARGIN) {
+      // Let go: back into the cell, standing on a face, to fall onto whatever
+      // is under it.
+      robot.root.updateMatrixWorld(true)
+      cell.group.attach(held.mesh)
+      uprightKeepingYaw(held.mesh)
+      held.held = false
+      held.vy = 0
+      heldRef.current = null
+      setHolding(false)
+    } else if (!held && grip < CONTACT_OPENING && before.grip >= CONTACT_OPENING) {
+      // The jaws just closed past a box's width: take one if they closed on it.
+      robot.root.updateMatrixWorld(true)
+      cell.group.updateMatrixWorld(true)
+      const box = cell.boxes.find(
+        (b) => !b.held && canGrasp(b.mesh, robot.tcp, strokeOpeningRef.current),
+      )
+      if (box) {
+        box.held = true
+        box.vy = 0
+        robot.tcp.attach(box.mesh)
+        // Closing jaws centre what they grip.
+        box.mesh.position.x = 0
+        heldRef.current = box
+        setHolding(true)
+      }
+    }
+    // Jaws stop on the box instead of closing through it.
+    robot.setGripper(heldRef.current ? Math.max(grip, CONTACT_OPENING) : grip)
+
     // Sliders, homing and pose recall all move the arm out from under the
     // handle; bring it along so the two never disagree.
     scene.syncHandle()
@@ -489,10 +656,7 @@ export default function Viewport() {
    * exceeded". Reading the pose during render breaks the chain, and it no
    * longer has to go via the scene graph to do it.
    */
-  const tcp = useMemo(() => {
-    const { position } = forward(angles)
-    return [position.x * 1000, position.y * 1000, position.z * 1000]
-  }, [angles])
+  const tcp = useMemo(() => toValues(forward(angles)), [angles])
 
   useEffect(() => {
     sceneRef.current?.setHandle(handle)
@@ -535,6 +699,77 @@ export default function Viewport() {
   const home = useCallback(() => moveTo(HOME, HOME_GRIP), [moveTo])
 
   /**
+   * One jog step from wherever the arm is. A step the arm can't complete is
+   * refused outright rather than half-taken: stretching sideways towards an
+   * unreachable point is right for a drag, where the gap is visible, but a jog
+   * key promising "+5 mm in X" must not deliver something else.
+   */
+  const jog = useCallback(
+    (axis: JogAxis, label: string, sign: 1 | -1) => {
+      cancelMove()
+      setShortfall(null)
+      const rotation = axis.startsWith('r')
+      const amount = sign * (rotation ? THREE.MathUtils.degToRad(jogStep) : jogStep / 1000)
+      const seed = anglesRef.current
+      // Chain steps off the pose last commanded, not the pose reached: the
+      // solver stops within 0.5 mm / 0.5° of its target, and stepping from the
+      // reached pose would add that slack every press — ten presses of +Z and
+      // the tool has visibly tilted. Anything else moving the arm breaks the
+      // chain, since the angles no longer match.
+      const from =
+        jogTargetRef.current?.angles === seed ? jogTargetRef.current.pose : forward(seed)
+      const target = jogPose(from, axis, amount, jogFrame)
+      const solution = solveIk(target, seed)
+      if (!solution.reached) {
+        setRefusal({ text: `Can't go further in ${sign > 0 ? '+' : '−'}${label}`, at: seed })
+        return
+      }
+      jogTargetRef.current = { pose: target, angles: solution.angles }
+      // Ahead of the commit, so a held key's next step seeds from this one.
+      anglesRef.current = solution.angles
+      setAngles(solution.angles)
+    },
+    [cancelMove, jogFrame, jogStep],
+  )
+
+  const liveFields = useMemo(() => tcp.map((v) => formatValue(v, 1)), [tcp])
+  const draftValid =
+    draft !== null && draft.every((v) => v.trim() !== '' && Number.isFinite(Number(v)))
+
+  const editField = useCallback(
+    (i: number, value: string) => {
+      setDraft((prev) => (prev ?? liveFields).map((v, j) => (j === i ? value : v)))
+    },
+    [liveFields],
+  )
+
+  /** Moves to the typed pose — a joint move, like recalling a saved position. */
+  const goToPose = useCallback(
+    (e: React.FormEvent) => {
+      e.preventDefault()
+      if (!draft || !draftValid) return
+      const values = draft.map(Number)
+      cancelMove()
+      setShortfall(null)
+      const result = solveToPose(fromValues(values), anglesRef.current)
+      if (!result.reached) {
+        const mm = result.positionError * 1000
+        setRefusal({
+          text:
+            mm >= 1
+              ? `Out of reach — ${mm.toFixed(0)} mm short`
+              : "Can't hold that orientation there",
+          at: anglesRef.current,
+        })
+        return
+      }
+      setDraft(null)
+      moveTo(result.angles, grip)
+    },
+    [draft, draftValid, cancelMove, moveTo, grip],
+  )
+
+  /**
    * Runs the rail from the top, one taught position after the next. Chaining
    * recalls is most of what a robot program is — this is that, with the list on
    * the right as the program.
@@ -571,6 +806,28 @@ export default function Viewport() {
     [angles, grip, poseName],
   )
 
+  /** Which flow was just loaded, so its button can say so for a moment. */
+  const [justLoaded, setJustLoaded] = useState<string | null>(null)
+  const loadedTimer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(loadedTimer.current), [])
+
+  /**
+   * Appends a ready-made flow to the rail, solved from wherever the arm stands
+   * so it starts in the arm's current shape.
+   */
+  const loadFlow = useCallback((flow: Flow) => {
+    const steps = flow.build(anglesRef.current)
+    setPoses((prev) => [
+      ...prev,
+      ...steps.map((step) => ({ id: nextPoseId.current++, ...step })),
+    ])
+    setJustLoaded(flow.id)
+    window.clearTimeout(loadedTimer.current)
+    loadedTimer.current = window.setTimeout(() => setJustLoaded(null), 1400)
+  }, [])
+
+  const clearPoses = useCallback(() => setPoses([]), [])
+
   const deletePose = useCallback((id: number) => {
     setPoses((prev) => prev.filter((p) => p.id !== id))
   }, [])
@@ -579,13 +836,16 @@ export default function Viewport() {
     const cell = sceneRef.current?.cell
     if (!cell) return
     cell.addBox()
-    setBoxCount(cell.boxes.length)
+    // Ordered boxes count from the click, even while waiting to be fed on.
+    setBoxCount(cell.boxes.length + cell.queued)
   }, [])
 
   const clearBoxes = useCallback(() => {
     const cell = sceneRef.current?.cell
     if (!cell) return
     cell.clearBoxes()
+    heldRef.current = null
+    setHolding(false)
     setBoxCount(0)
   }, [])
 
@@ -598,16 +858,20 @@ export default function Viewport() {
             <strong>UFactory xArm 6</strong>
             <span>+ parallel gripper</span>
           </div>
-          {shortfall !== null && (
+          {shortfall !== null ? (
             <output className="viewport-reach">
               Out of reach — {(shortfall * 1000).toFixed(0)} mm short
             </output>
+          ) : (
+            refusal?.at === angles && (
+              <output className="viewport-reach">{refusal.text}</output>
+            )
           )}
           <output className="viewport-tcp">
             TCP&nbsp;
             {(['X', 'Y', 'Z'] as const).map((axis, i) => (
               <span key={axis}>
-                {axis} {tcp[i].toFixed(0)}
+                {axis} {formatValue(tcp[i], 0)}
               </span>
             ))}
           </output>
@@ -638,8 +902,93 @@ export default function Viewport() {
               value={grip}
               onChange={(e) => setGripper(e.currentTarget.valueAsNumber)}
             />
-            <span className="jv">{(grip * 85).toFixed(0)}mm</span>
+            <span className="jv">{holding ? 'box' : `${(grip * 85).toFixed(0)}mm`}</span>
           </label>
+
+          <div className="viewport-jog">
+            <div className="jog-head">
+              <span className="jog-title">Jog</span>
+              {/* Base matches the TCP readout's axes; Tool is the gripper's
+                  own, where an approach is a step in +Z. */}
+              <div className="tool-seg" role="group" aria-label="Jog axes">
+                <button
+                  type="button"
+                  aria-pressed={jogFrame === 'base'}
+                  onClick={() => setJogFrame('base')}
+                >
+                  Base
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={jogFrame === 'tool'}
+                  onClick={() => setJogFrame('tool')}
+                >
+                  Tool
+                </button>
+              </div>
+              <div className="tool-seg" role="group" aria-label="Jog step">
+                {JOG_STEPS.map((step) => (
+                  <button
+                    key={step}
+                    type="button"
+                    aria-pressed={jogStep === step}
+                    onClick={() => setJogStep(step)}
+                  >
+                    {step}
+                  </button>
+                ))}
+              </div>
+              <span className="tool-hint">mm · ° per step, hold to repeat</span>
+            </div>
+            <div className="jog-keys">
+              {JOG_AXES.map(({ axis, label }) => {
+                const unit = axis.startsWith('r') ? '°' : ' mm'
+                return (
+                  <div key={axis} className="tool-seg" role="group" aria-label={`Jog ${label}`}>
+                    <JogButton
+                      label={`${label} minus ${jogStep}${unit}`}
+                      onStep={() => jog(axis, label, -1)}
+                    >
+                      {label}−
+                    </JogButton>
+                    <JogButton
+                      label={`${label} plus ${jogStep}${unit}`}
+                      onStep={() => jog(axis, label, 1)}
+                    >
+                      {label}+
+                    </JogButton>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+
+          <form className="viewport-goto" onSubmit={goToPose}>
+            {POSE_FIELDS.map(({ label, unit }, i) => (
+              <label key={label}>
+                <span>{label}</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={draft?.[i] ?? liveFields[i]}
+                  aria-label={`${label}, ${unit === '°' ? 'degrees' : 'millimetres'}`}
+                  onChange={(e) => editField(i, e.currentTarget.value)}
+                />
+                <span className="goto-unit">{unit}</span>
+              </label>
+            ))}
+            <div className="goto-actions">
+              <button type="submit" disabled={!draftValid || moving}>
+                Go
+              </button>
+              {draft && (
+                <button type="button" onClick={() => setDraft(null)}>
+                  Reset
+                </button>
+              )}
+            </div>
+          </form>
+
           <div className="viewport-tool">
             <button
               type="button"
@@ -706,13 +1055,40 @@ export default function Viewport() {
               Clear
             </button>
             <span className="count">
-              {boxCount} {boxCount === 1 ? 'box' : 'boxes'} on belt
+              {boxCount} {boxCount === 1 ? 'box' : 'boxes'}
+              {holding && ' · 1 in the gripper'}
             </span>
           </div>
         </div>
       </div>
 
       <aside className="viewport-poses">
+        <section className="flows" aria-labelledby="flows-title">
+          <h2 id="flows-title">Flows</h2>
+          <ul className="flows-list">
+            {FLOWS.map((flow) => (
+              <li key={flow.id} className="flow">
+                <div className="flow-text">
+                  <span className="flow-name">{flow.name}</span>
+                  <span className="flow-desc">{flow.description}</span>
+                  <span className="flow-meta">
+                    Needs {flow.boxes} {flow.boxes === 1 ? 'box' : 'boxes'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className={justLoaded === flow.id ? 'flow-load flow-loaded' : 'flow-load'}
+                  onClick={() => loadFlow(flow)}
+                  disabled={moving}
+                  aria-label={`Load ${flow.name} into the program`}
+                >
+                  {justLoaded === flow.id ? 'Added ✓' : 'Load'}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+
         <h2>Saved positions</h2>
 
         <form className="poses-teach" onSubmit={savePose}>
@@ -738,6 +1114,14 @@ export default function Viewport() {
             <span className="poses-run-note">
               {run ? `${run.leg} of ${run.total}` : `Run all ${poses.length} in order`}
             </span>
+            <button
+              type="button"
+              className="poses-clear"
+              onClick={clearPoses}
+              disabled={run !== null}
+            >
+              Clear
+            </button>
           </div>
         )}
 

@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { stepBoxes, type Box, type Layout } from './boxes'
 
 /**
  * The workcell the arm lives in: a bench, a small belt conveyor bolted to it,
@@ -169,7 +170,14 @@ function buildTable(m: Materials) {
  * one unit advances the pattern exactly one cleat, which is what `update` uses
  * to tie the visible motion to `speed`.
  */
-function beltTexture() {
+function beltTexture(): THREE.Texture {
+  // No DOM under the test runner; a blank texture keeps the rest of the cell
+  // — boxes, belt, feeder — testable there.
+  if (typeof document === 'undefined') {
+    const blank = new THREE.Texture()
+    blank.wrapS = blank.wrapT = THREE.RepeatWrapping
+    return blank
+  }
   const c = document.createElement('canvas')
   c.width = 32
   c.height = 8
@@ -238,14 +246,33 @@ function buildConveyor(m: Materials, belt: THREE.Material) {
   return g
 }
 
-/** A box on (or lifted off) the belt. */
-export type CellBox = {
+/**
+ * A box on the belt, in the gripper, or set down somewhere. Free boxes fall
+ * onto whatever is under them and only the ones sitting on the belt ride it —
+ * see `boxes.ts`.
+ */
+export type CellBox = Box & {
   mesh: THREE.Mesh
   /**
    * Set true while something else owns the box — the gripper, say. Held boxes
-   * are skipped by the belt, and stop blocking the queue behind them.
+   * are left exactly where their owner puts them, and stop blocking the queue.
    */
   held: boolean
+}
+
+/** The surfaces a free box can rest on, in the form `boxes.ts` takes them. */
+export const LAYOUT: Layout = {
+  size: BOX_SIZE,
+  gap: BOX_GAP,
+  table: { top: TABLE.height, halfX: TABLE.width / 2, halfZ: TABLE.depth / 2 },
+  belt: {
+    minX: CONVEYOR.x - CONVEYOR.length / 2,
+    maxX: CONVEYOR.x + CONVEYOR.length / 2,
+    z: CONVEYOR.z,
+    halfWidth: CONVEYOR.width / 2,
+    surface: CONVEYOR.surface,
+    stopX: PICK_X,
+  },
 }
 
 const BOX_COLORS = [0xc9a06a, 0xbf8f5c, 0xd2ad7c]
@@ -255,8 +282,14 @@ export type Cell = {
   group: THREE.Group
   /** Live list, newest last. Mutated by `addBox`/`clearBoxes`. */
   boxes: CellBox[]
-  /** Drops a fresh box at the head of the belt; returns it. */
-  addBox: () => CellBox
+  /**
+   * Orders a box. It goes onto the head of the belt as soon as there is room
+   * there — straight away on a clear belt; a burst waits its turn in `queued`
+   * rather than being set down off the end of the belt.
+   */
+  addBox: () => void
+  /** Boxes ordered but not yet on the belt. */
+  readonly queued: number
   clearBoxes: () => void
   /** Advance the belt and everything riding it. `dt` in seconds. */
   update: (dt: number) => void
@@ -287,45 +320,44 @@ export function buildCell(): Cell {
   let spawned = 0
   let speed = CONVEYOR.speed
 
-  const addBox = () => {
-    // Enter behind whatever is still waiting at the head of the belt, so a
-    // burst of clicks queues up instead of stacking boxes on one spot.
-    const upstream = boxes.reduce(
-      (min, b) => (b.held ? min : Math.min(min, b.mesh.position.x)),
-      Infinity,
+  let queued = 0
+
+  /** The head of the belt is free when no box there would overlap a new one. */
+  const headClear = () =>
+    !boxes.some(
+      (b) =>
+        !b.held &&
+        Math.abs(b.mesh.position.z - CONVEYOR.z) < CONVEYOR.width / 2 &&
+        b.mesh.position.x < SPAWN_X + BOX_SIZE + BOX_GAP &&
+        b.mesh.position.y < CONVEYOR.surface + BOX_SIZE * 1.5,
     )
-    const x = Math.min(SPAWN_X, upstream - BOX_SIZE - BOX_GAP)
 
+  /** Puts the next ordered box on the belt, if there is one and room for it. */
+  const feed = () => {
+    if (queued === 0 || !headClear()) return
+    queued--
     const m = mesh(boxGeometry, boxMaterials[spawned++ % boxMaterials.length])
-    m.position.set(x, CONVEYOR.surface + BOX_SIZE / 2, CONVEYOR.z)
+    m.position.set(SPAWN_X, CONVEYOR.surface + BOX_SIZE / 2, CONVEYOR.z)
     group.add(m)
+    boxes.push({ mesh: m, held: false, vy: 0 })
+  }
 
-    const item: CellBox = { mesh: m, held: false }
-    boxes.push(item)
-    return item
+  const addBox = () => {
+    queued++
+    feed()
   }
 
   const clearBoxes = () => {
-    for (const b of boxes) group.remove(b.mesh)
+    // A held box hangs off the gripper, not the group; take it from wherever.
+    for (const b of boxes) b.mesh.removeFromParent()
     boxes.length = 0
+    queued = 0
   }
 
   const update = (dt: number) => {
-    if (speed === 0) return
-    const step = speed * dt
-    texture.offset.x -= step / CLEAT
-
-    // Walk downstream-first so each box already knows where the one ahead of it
-    // came to rest this frame.
-    const riding = boxes
-      .filter((b) => !b.held)
-      .sort((a, b) => b.mesh.position.x - a.mesh.position.x)
-
-    let limit = PICK_X
-    for (const b of riding) {
-      b.mesh.position.x = Math.min(b.mesh.position.x + step, limit)
-      limit = b.mesh.position.x - BOX_SIZE - BOX_GAP
-    }
+    texture.offset.x -= (speed * dt) / CLEAT
+    stepBoxes(boxes, dt, speed, LAYOUT)
+    feed()
   }
 
   const dispose = () => {
@@ -344,6 +376,9 @@ export function buildCell(): Cell {
     boxes,
     addBox,
     clearBoxes,
+    get queued() {
+      return queued
+    },
     update,
     setBeltSpeed: (v) => {
       speed = v
